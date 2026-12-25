@@ -20,6 +20,16 @@ A native **PowerToys Command Palette Dock** extension that displays the **active
 - **Safe Unicode truncation:** Truncates on grapheme cluster boundaries with `…` (`\u2026`) so emojis and combining marks are never split.
 - **Quick actions & details flyout:** Copy full title, copy process name, or open the **Active Window** details page (normalized title, raw title, process name, executable path, window class, HWND, surface type).
 
+## Screenshots
+
+<img width="503" height="195" alt="immagine" src="https://github.com/user-attachments/assets/8a561e56-0f9f-4b06-b99b-60ba69f610a3" />
+<img width="415" height="155" alt="Screenshot 2026-12-25 230243" src="https://github.com/user-attachments/assets/c0ac5e8b-f4f1-4274-8e56-b5515e0d7e25" />
+<img width="558" height="136" alt="Screenshot 2026-12-25 230255" src="https://github.com/user-attachments/assets/4376623d-3955-4c88-95e6-88801437d8a2" />
+<img width="511" height="184" alt="Screenshot 2026-12-25 230317" src="https://github.com/user-attachments/assets/e1fe99bb-e2e3-4db9-b06f-813ea4928a36" />
+<img width="622" height="196" alt="Screenshot 2026-12-25 230346" src="https://github.com/user-attachments/assets/0a632bdb-5e82-4466-8d27-ad96c65b92cd" />
+<img width="441" height="159" alt="Screenshot 2026-12-25 230302" src="https://github.com/user-attachments/assets/4907d16f-f0c1-4077-83ba-b054d20933d3" />
+
+
 ## Supported App Normalization
 
 All unknown applications automatically fall back to `FileVersionInfo` (`ProductName` / `FileDescription`, cached per executable) and invert trailing `Context - AppName` patterns into `AppName — Context`.
