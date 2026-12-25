@@ -101,6 +101,10 @@ dotnet build ActiveWindowDockBand.sln -c Release -p:Platform=x64 --no-restore
 dotnet test ActiveWindowDockBand.Tests/ActiveWindowDockBand.Tests.csproj -c Release -p:Platform=x64 --no-build
 ```
 
+## Microsoft Store Packaging
+
+This project is structured for clean MSIX packaging (`AppListEntry="none"`, complete scaled & unplated Windows 11 assets, light/dark Dock icons). See [STORE_SUBMISSION.md](STORE_SUBMISSION.md) for the exact Partner Center identity fields and `runFullTrust` certification notes.
+
 ## License
 
 Released under the [MIT License](LICENSE).

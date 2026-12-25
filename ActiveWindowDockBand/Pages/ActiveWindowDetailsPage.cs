@@ -21,7 +21,7 @@ internal sealed partial class ActiveWindowDetailsPage : ContentPage
         Id = ActiveWindowIds.DetailsPageId;
         Name = "Active Window Details";
         Title = "Active Window";
-        Icon = IconHelpers.FromRelativePath("Assets\\StoreLogo.png");
+        Icon = IconHelpers.FromRelativePaths("Assets\\DockIcon.light.png", "Assets\\DockIcon.dark.png");
     }
 
     public override IContent[] GetContent()

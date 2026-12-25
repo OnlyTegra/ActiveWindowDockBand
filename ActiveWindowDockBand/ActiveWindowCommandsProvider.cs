@@ -25,7 +25,7 @@ public sealed partial class ActiveWindowCommandsProvider : CommandProvider
     {
         Id = ActiveWindowIds.ProviderId;
         DisplayName = "Active Window";
-        Icon = IconHelpers.FromRelativePath("Assets\\StoreLogo.png");
+        Icon = IconHelpers.FromRelativePaths("Assets\\DockIcon.light.png", "Assets\\DockIcon.dark.png");
         Settings = _settingsManager.Settings;
 
         _iconResolver = new AppIconResolver(_iconExtractor, Icon);
@@ -41,7 +41,7 @@ public sealed partial class ActiveWindowCommandsProvider : CommandProvider
         };
 
         _dockItem = new ActiveWindowDockItem(_tracker, _settingsManager, _detailsPage, _iconResolver);
-        _dockBand = new WrappedDockItem([_dockItem], ActiveWindowIds.DockBandId, "Active Window (Finestra attiva)")
+        _dockBand = new WrappedDockItem([_dockItem], ActiveWindowIds.DockBandId, "Active Window")
         {
             Icon = Icon,
         };
