@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "ActiveWindowDockBand (Package)": {
+      "commandName": "MsixPackage",
+      "doNotLaunchApp": true
+    },
+    "ActiveWindowDockBand (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}
