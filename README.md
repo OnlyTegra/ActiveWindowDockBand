@@ -7,8 +7,9 @@
 
 A native **PowerToys Command Palette Dock** extension that displays the **active window title and live app icon** in real time — inspired by the active window modules in **Waybar**, **Polybar**, and **Hyprland**.
 
-<!-- Screenshot / GIF placeholder: add your Dock capture here -->
-<!-- ![ActiveWindowDockBand Preview](docs/preview.gif) -->
+<a href="https://apps.microsoft.com/detail/9n48m12jbdzc">
+  <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft" />
+</a>
 
 ## Features
 
@@ -64,20 +65,28 @@ Configure the extension directly in **Command Palette → Settings → Extension
 - **Windows 10 (build 19041+)** or **Windows 11** (`x64` or `ARM64`)
 - **PowerToys Command Palette 0.9+** with Dock enabled
 
-### Option 1 — Install from Release `.msix`
+### Option 1 — Install from Microsoft Store (Recommended)
 
-1. Download `ActiveWindowDockBand_1.0.0.0_x64.msix` and `ActiveWindowDockBand.cer` from the [Releases](https://github.com/OnlyTegra/ActiveWindowDockBand/releases) page.
-2. Trust the self-signed certificate (one-time setup, run PowerShell as Administrator):
+<a href="https://apps.microsoft.com/detail/9n48m12jbdzc">
+  <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft" />
+</a>
+
+Install directly from the [Microsoft Store](https://apps.microsoft.com/detail/9n48m12jbdzc) for automatic updates and zero manual setup, then restart **PowerToys Command Palette**.
+
+### Option 2 — Install from Release `.msix`
+
+1. Download the latest `ActiveWindowDockBand_<version>_x64.msix` (and `.cer` if self-signed) from the [Releases](https://github.com/OnlyTegra/ActiveWindowDockBand/releases) page.
+2. If installing a self-signed build, trust the certificate (one-time setup, run PowerShell as Administrator):
    ```powershell
    Import-Certificate -FilePath .\ActiveWindowDockBand.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
    ```
 3. Install the package:
    ```powershell
-   Add-AppxPackage -Path .\ActiveWindowDockBand_1.0.0.0_x64.msix
+   Add-AppxPackage -Path .\ActiveWindowDockBand_1.0.2.0_x64.msix
    ```
 4. Restart **PowerToys Command Palette**.
 
-### Option 2 — Build & install from source (Developer Mode)
+### Option 3 — Build & install from source (Developer Mode)
 
 Requires **.NET 10 SDK** and **Developer Mode** enabled in *Settings → System → For developers*.
 
