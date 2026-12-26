@@ -5,18 +5,26 @@ namespace ActiveWindowDockBand.Core;
 internal static class NativeMethods
 {
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+    public const uint EVENT_OBJECT_DESTROY = 0x8001;
+    public const uint EVENT_OBJECT_SHOW = 0x8002;
+    public const uint EVENT_OBJECT_HIDE = 0x8003;
     public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
 
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
 
     public const int OBJID_WINDOW = 0;
+    public const int OBJID_CLIENT = -4;
     public const int CHILDID_SELF = 0;
+
+    public const uint GA_ROOT = 2;
 
     public const uint WM_QUIT = 0x0012;
     public const uint PM_NOREMOVE = 0x0000;
 
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const int ERROR_SUCCESS = 0;
     public const int ERROR_INSUFFICIENT_BUFFER = 122;
 
     public const uint WM_GETICON = 0x007F;
@@ -131,6 +139,25 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern nint GetAncestor(nint hwnd, uint gaFlags);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindow(nint hWnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowVisible(nint hWnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsIconic(nint hWnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern int GetWindowTextLengthW(nint hWnd);
 
     [DllImport("user32.dll", ExactSpelling = true)]
@@ -197,6 +224,13 @@ internal static class NativeMethods
         uint dwFlags,
         ref ushort lpExeName,
         ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern int GetApplicationUserModelId(
+        nint hProcess,
+        ref uint applicationUserModelIdLength,
+        ref ushort applicationUserModelId);
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

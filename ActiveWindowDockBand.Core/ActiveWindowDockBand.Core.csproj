@@ -3,4 +3,8 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>ActiveWindowDockBand.Core</RootNamespace>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ActiveWindowDockBand.Tests" />
+  </ItemGroup>
 </Project>

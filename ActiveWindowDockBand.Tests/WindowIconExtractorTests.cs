@@ -108,4 +108,113 @@ public sealed class WindowIconExtractorTests
         extractor.Clear();
         Assert.Equal(0, extractor.CachedCount);
     }
+
+    [Theory]
+    [InlineData("ApplicationFrameHost")]
+    [InlineData("applicationframehost")]
+    [InlineData("APPLICATIONFRAMEHOST")]
+    public void GetCacheKey_ApplicationFrameHost_ReturnsNull(string processName)
+    {
+        var extractor = new WindowIconExtractor(_ => [1, 2, 3]);
+        var info = new ActiveWindowInfo(
+            0x200,
+            "Impostazioni",
+            processName,
+            @"C:\Windows\System32\ApplicationFrameHost.exe",
+            "ApplicationFrameWindow",
+            IsDesktopOrShell: false);
+
+        Assert.Null(extractor.GetCacheKey(info));
+    }
+
+    [Fact]
+    public void TryGetDesktopIconPngBytes_UsesInjectedProviderAndSwallowsExceptions()
+    {
+        byte[] expected = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        var extractor = new WindowIconExtractor(_ => null, desktopIconExtractor: () => expected);
+        var throwingExtractor = new WindowIconExtractor(_ => null, desktopIconExtractor: () => throw new InvalidOperationException("boom"));
+
+        Assert.Same(expected, extractor.TryGetDesktopIconPngBytes());
+        Assert.Null(throwingExtractor.TryGetDesktopIconPngBytes());
+    }
+
+    [Fact]
+    public void DesktopIconExtractor_TryGetDesktopIconPngBytes_ReturnsValidCachedPng()
+    {
+        byte[]? first = DesktopIconExtractor.TryGetDesktopIconPngBytes();
+        byte[]? second = DesktopIconExtractor.TryGetDesktopIconPngBytes();
+
+        if (first is null)
+        {
+            // Tolerate environments without desktop shell icon resources.
+            Assert.Null(second);
+            return;
+        }
+
+        Assert.True(first.Length > 8);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, first[0..8]);
+        Assert.Same(first, second);
+    }
+
+    [Fact]
+    public void GetCacheKey_WithApplicationUserModelId_PrioritizesNormalizedAumid()
+    {
+        var extractor = new WindowIconExtractor(_ => [1, 2, 3]);
+
+        var withExe = new ActiveWindowInfo(
+            0x300,
+            "Settings",
+            "SystemSettings",
+            @"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+            "ApplicationFrameWindow",
+            IsDesktopOrShell: false,
+            ApplicationUserModelId: "  windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel  ");
+
+        var withFrameHost = new ActiveWindowInfo(
+            0x301,
+            "Calculator",
+            "ApplicationFrameHost",
+            @"C:\Windows\System32\ApplicationFrameHost.exe",
+            "ApplicationFrameWindow",
+            IsDesktopOrShell: false,
+            ApplicationUserModelId: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+
+        Assert.Equal(
+            "aumid:WINDOWS.IMMERSIVECONTROLPANEL_CW5N1H2TXYEWY!MICROSOFT.WINDOWS.IMMERSIVECONTROLPANEL",
+            extractor.GetCacheKey(withExe));
+        Assert.Equal(
+            "aumid:MICROSOFT.WINDOWSCALCULATOR_8WEKYB3D8BBWE!APP",
+            extractor.GetCacheKey(withFrameHost));
+    }
+
+    [Fact]
+    public void TryConvertBitmapToPng_ZeroHandle_ReturnsNull()
+    {
+        Assert.Null(WindowIconExtractor.TryConvertBitmapToPng(0));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("NonExistent.FakePackage_0000000000000!App")]
+    public void UwpAppIconExtractor_NonExistentOrBlankAumid_ReturnsNullWithoutThrowing(string? aumid)
+    {
+        Assert.Null(UwpAppIconExtractor.TryExtractAumidIconPng(aumid));
+    }
+
+    [Fact]
+    public void UwpAppIconExtractor_SystemSettingsAumid_ExtractsValidPng()
+    {
+        const string settingsAumid =
+            "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+        byte[]? png = UwpAppIconExtractor.TryExtractAumidIconPng(settingsAumid);
+
+        Assert.NotNull(png);
+        Assert.True(png.Length > 24);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png[0..8]);
+        Assert.Equal("IHDR"u8.ToArray(), png[12..16]);
+        Assert.Equal("IEND"u8.ToArray(), png[^8..^4]);
+    }
 }

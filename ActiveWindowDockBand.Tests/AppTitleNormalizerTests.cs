@@ -163,4 +163,21 @@ public sealed class AppTitleNormalizerTests
 
         Assert.Equal("My tool", appName);
     }
+
+    [Theory]
+    [InlineData("Impostazioni", "Impostazioni")]
+    [InlineData("Microsoft Store", "Microsoft Store")]
+    [InlineData("Application Frame Host - Impostazioni", "Impostazioni")]
+    [InlineData("Application Frame Host", "")]
+    [InlineData("", "")]
+    public void Normalize_ApplicationFrameHost_NeverPrefixesHostName(string rawTitle, string expected)
+    {
+        var normalizer = new AppTitleNormalizer(_ => null);
+        var info = MakeInfo(rawTitle, "ApplicationFrameHost", @"C:\Windows\System32\ApplicationFrameHost.exe");
+
+        NormalizedWindowTitle result = normalizer.Normalize(info);
+
+        Assert.Equal(expected, result.DisplayText);
+        Assert.DoesNotContain("Application Frame Host \u2014 ", result.DisplayText, StringComparison.OrdinalIgnoreCase);
+    }
 }

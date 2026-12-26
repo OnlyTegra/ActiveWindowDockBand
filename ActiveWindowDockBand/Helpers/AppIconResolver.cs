@@ -10,6 +10,7 @@ namespace ActiveWindowDockBand.Helpers;
 internal sealed partial class AppIconResolver : IDisposable
 {
     public const string DefaultIconKey = "__default__";
+    public const string DesktopIconKey = "__desktop__";
     private const int DefaultMaxCacheEntries = 64;
 
     private readonly IWindowIconProvider _iconProvider;
@@ -37,9 +38,14 @@ internal sealed partial class AppIconResolver : IDisposable
     {
         ArgumentNullException.ThrowIfNull(info);
 
-        if (!useAppIcon || info.IsDesktopOrShell)
+        if (!useAppIcon)
         {
             return (_fallbackIcon, DefaultIconKey);
+        }
+
+        if (info.IsDesktopOrShell || info.WindowHandle == 0)
+        {
+            return ResolveDesktopIcon();
         }
 
         string? cacheKey = _iconProvider.GetCacheKey(info);
@@ -113,6 +119,65 @@ internal sealed partial class AppIconResolver : IDisposable
 
         _ = evicted;
         return (result.Icon, cacheKey);
+    }
+
+    private (IconInfo Icon, string IconKey) ResolveDesktopIcon()
+    {
+        lock (_cacheLock)
+        {
+            if (_disposed)
+            {
+                return (_fallbackIcon, DefaultIconKey);
+            }
+
+            if (_cache.TryGetValue(DesktopIconKey, out CachedIconEntry? cached))
+            {
+                return (cached.Icon, DesktopIconKey);
+            }
+        }
+
+        byte[]? pngBytes = _iconProvider.TryGetDesktopIconPngBytes();
+        if (pngBytes is null || pngBytes.Length == 0)
+        {
+            return (_fallbackIcon, DefaultIconKey);
+        }
+
+        CachedIconEntry? created = TryCreateIconEntry(pngBytes);
+        if (created is null)
+        {
+            return (_fallbackIcon, DefaultIconKey);
+        }
+
+        bool disposeCreated = false;
+        CachedIconEntry result;
+
+        lock (_cacheLock)
+        {
+            if (_disposed)
+            {
+                disposeCreated = true;
+                result = created;
+            }
+            else if (_cache.TryGetValue(DesktopIconKey, out CachedIconEntry? existing))
+            {
+                disposeCreated = true;
+                result = existing;
+            }
+            else
+            {
+                // Pin the desktop icon in _cache without adding it to _insertionOrder so normal app evictions never drop it.
+                _cache[DesktopIconKey] = created;
+                result = created;
+            }
+        }
+
+        if (disposeCreated)
+        {
+            created.Stream.Dispose();
+            return ReferenceEquals(result, created) ? (_fallbackIcon, DefaultIconKey) : (result.Icon, DesktopIconKey);
+        }
+
+        return (result.Icon, DesktopIconKey);
     }
 
     public void Dispose()

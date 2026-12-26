@@ -9,23 +9,28 @@ public sealed class WindowIconExtractor : IWindowIconProvider
     private const uint SendMessageTimeoutMs = 100;
 
     private readonly Func<ActiveWindowInfo, byte[]?> _extractor;
+    private readonly Func<byte[]?> _desktopIconExtractor;
     private readonly int _maxCacheEntries;
     private readonly Lock _cacheLock = new();
     private readonly Dictionary<string, byte[]> _cache = new(StringComparer.Ordinal);
     private readonly Queue<string> _insertionOrder = new();
 
     public WindowIconExtractor(int maxCacheEntries = DefaultMaxCacheEntries)
-        : this(ExtractFromWin32, maxCacheEntries)
+        : this(ExtractFromWin32, maxCacheEntries, DesktopIconExtractor.TryGetDesktopIconPngBytes)
     {
     }
 
-    public WindowIconExtractor(Func<ActiveWindowInfo, byte[]?> extractor, int maxCacheEntries = DefaultMaxCacheEntries)
+    public WindowIconExtractor(
+        Func<ActiveWindowInfo, byte[]?> extractor,
+        int maxCacheEntries = DefaultMaxCacheEntries,
+        Func<byte[]?>? desktopIconExtractor = null)
     {
         ArgumentNullException.ThrowIfNull(extractor);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCacheEntries);
 
         _extractor = extractor;
         _maxCacheEntries = maxCacheEntries;
+        _desktopIconExtractor = desktopIconExtractor ?? DesktopIconExtractor.TryGetDesktopIconPngBytes;
     }
 
     public int CachedCount
@@ -44,6 +49,16 @@ public sealed class WindowIconExtractor : IWindowIconProvider
         ArgumentNullException.ThrowIfNull(info);
 
         if (info.IsDesktopOrShell || info.WindowHandle == 0)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.ApplicationUserModelId))
+        {
+            return "aumid:" + info.ApplicationUserModelId.Trim().ToUpperInvariant();
+        }
+
+        if (string.Equals(info.ProcessName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -113,6 +128,18 @@ public sealed class WindowIconExtractor : IWindowIconProvider
         return extracted;
     }
 
+    public byte[]? TryGetDesktopIconPngBytes()
+    {
+        try
+        {
+            return _desktopIconExtractor();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public void Clear()
     {
         lock (_cacheLock)
@@ -124,6 +151,15 @@ public sealed class WindowIconExtractor : IWindowIconProvider
 
     private static byte[]? ExtractFromWin32(ActiveWindowInfo info)
     {
+        if (!string.IsNullOrWhiteSpace(info.ApplicationUserModelId))
+        {
+            byte[]? fromAumid = UwpAppIconExtractor.TryExtractAumidIconPng(info.ApplicationUserModelId);
+            if (fromAumid is { Length: > 0 })
+            {
+                return fromAumid;
+            }
+        }
+
         nint hIcon = TryGetWindowOrClassIcon(info.WindowHandle);
         if (hIcon != 0)
         {
@@ -216,7 +252,64 @@ public sealed class WindowIconExtractor : IWindowIconProvider
         }
     }
 
-    private static byte[]? TryConvertIconToPng(nint hIcon)
+    internal static byte[]? TryConvertBitmapToPng(nint hBitmap)
+    {
+        if (hBitmap == 0)
+        {
+            return null;
+        }
+
+        if (!TryGetBitmapSize(hBitmap, out int width, out int height))
+        {
+            return null;
+        }
+
+        if (width <= 0 || height <= 0 || width > MaxIconDimension || height > MaxIconDimension)
+        {
+            return null;
+        }
+
+        nint hdc = NativeMethods.GetDC(0);
+        if (hdc == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var bmi = CreateTopDownBgra32BitmapInfo(width, height);
+            byte[] pixels = new byte[width * height * 4];
+            int scanlines = NativeMethods.GetDIBits(
+                hdc,
+                hBitmap,
+                0,
+                (uint)height,
+                pixels,
+                ref bmi,
+                NativeMethods.DIB_RGB_COLORS);
+
+            if (scanlines == 0)
+            {
+                return null;
+            }
+
+            if (IsAlphaChannelEmpty(pixels))
+            {
+                for (int i = 3; i < pixels.Length; i += 4)
+                {
+                    pixels[i] = 255;
+                }
+            }
+
+            return PngEncoder.EncodeBgra32(pixels, width, height);
+        }
+        finally
+        {
+            _ = NativeMethods.ReleaseDC(0, hdc);
+        }
+    }
+
+    internal static byte[]? TryConvertIconToPng(nint hIcon)
     {
         if (!NativeMethods.GetIconInfo(hIcon, out NativeMethods.ICONINFO iconInfo))
         {

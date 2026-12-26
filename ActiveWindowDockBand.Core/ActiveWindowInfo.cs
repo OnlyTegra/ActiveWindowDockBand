@@ -6,7 +6,8 @@ public sealed record ActiveWindowInfo(
     string ProcessName,
     string ExecutablePath,
     string ClassName,
-    bool IsDesktopOrShell)
+    bool IsDesktopOrShell,
+    string ApplicationUserModelId = "")
 {
     public static ActiveWindowInfo Empty { get; } = new(
         0,

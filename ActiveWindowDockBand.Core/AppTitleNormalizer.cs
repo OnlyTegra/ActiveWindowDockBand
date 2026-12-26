@@ -142,6 +142,8 @@ public sealed partial class AppTitleNormalizer
         "Application",
         "Host Process for Windows Services",
         "Windows Explorer",
+        "Application Frame Host",
+        "ApplicationFrameHost",
     };
 
     private readonly Func<string, string?> _executableNameResolver;
@@ -176,6 +178,11 @@ public sealed partial class AppTitleNormalizer
         ArgumentNullException.ThrowIfNull(info);
 
         string rawProcKey = ExtractProcessKey(info.ProcessName);
+        if (string.Equals(rawProcKey, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Empty;
+        }
+
         if (rawProcKey.Length > 0 && CuratedAppNames.TryGetValue(rawProcKey, out string? curated))
         {
             return curated;
@@ -202,6 +209,24 @@ public sealed partial class AppTitleNormalizer
         string procKey = rawProcKey.ToLowerInvariant();
         string appName = ResolveAppName(info);
         string rawTitle = WindowTitleFormatter.NormalizeWhitespace(info.RawTitle);
+
+        if (string.Equals(procKey, "applicationframehost", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrEmpty(rawTitle))
+            {
+                return new NormalizedWindowTitle(string.Empty, string.Empty, string.Empty);
+            }
+
+            string[] hostTokens = ["Application Frame Host", "ApplicationFrameHost"];
+            string cleanedTitle = StripKnownSuffixes(rawTitle, hostTokens);
+            cleanedTitle = StripKnownPrefixes(cleanedTitle, hostTokens);
+            cleanedTitle = StripKnownSuffixes(cleanedTitle, hostTokens);
+            cleanedTitle = WindowTitleFormatter.NormalizeWhitespace(cleanedTitle);
+
+            return string.IsNullOrEmpty(cleanedTitle)
+                ? new NormalizedWindowTitle(string.Empty, string.Empty, string.Empty)
+                : new NormalizedWindowTitle(cleanedTitle, string.Empty, cleanedTitle);
+        }
 
         if (string.IsNullOrEmpty(rawTitle))
         {

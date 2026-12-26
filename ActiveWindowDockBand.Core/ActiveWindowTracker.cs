@@ -9,9 +9,54 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
     private const string ApplicationFrameHostProcessName = "ApplicationFrameHost";
     private const string ExplorerProcessName = "explorer";
     private const int MaxProcessPathChars = 32768;
+    private const int ForegroundRecheckDelayMs = 150;
+    private const int ForegroundRecheckSecondDelayMs = 400;
+    private const int ForegroundRecheckThirdDelayMs = 800;
+    private const int UwpResolveFirstRetryDelayMs = 150;
+    private const int UwpResolveSecondRetryDelayMs = 400;
+    private const int BareTitleFirstRetryDelayMs = 150;
+    private const int BareTitleSecondRetryDelayMs = 400;
+
+    private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "firefox",
+        "chrome",
+        "msedge",
+        "brave",
+        "opera",
+        "opera_gx",
+        "vivaldi",
+        "zen",
+        "arc",
+        "floorp",
+        "librewolf",
+        "waterfox",
+    };
+
+    private static readonly HashSet<string> BareBrowserTitles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Firefox",
+        "Mozilla Firefox",
+        "Google Chrome",
+        "Chrome",
+        "Microsoft Edge",
+        "Edge",
+        "Brave",
+        "Brave Browser",
+        "Opera",
+        "Opera GX",
+        "Vivaldi",
+        "Zen",
+        "Zen Browser",
+        "Arc",
+        "Floorp",
+        "LibreWolf",
+        "Waterfox",
+    };
 
     private readonly object _lifecycleLock = new();
     private readonly object _stateLock = new();
+    private readonly object _retryLock = new();
     private readonly NativeMethods.WinEventDelegate _winEventDelegate;
     private readonly nint _winEventDelegatePtr;
     private readonly NativeMethods.EnumChildProc _enumChildDelegate;
@@ -19,6 +64,9 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
 
     private volatile Func<string, bool>? _shouldIgnoreProcess;
     private ActiveWindowInfo _currentWindow = ActiveWindowInfo.Empty;
+    private CancellationTokenSource? _retryCts;
+    private nint _pendingUwpRetryHwnd;
+    private nint _pendingBareTitleRetryHwnd;
     private Thread? _pumpThread;
     private uint _pumpThreadId;
     private ManualResetEventSlim? _pumpStarted;
@@ -90,21 +138,25 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
         Thread? thread;
         ManualResetEventSlim? startedSignal;
         uint threadId;
+        bool wasRunning;
 
         lock (_lifecycleLock)
         {
             Volatile.Write(ref _stopRequested, true);
-            if (!_running)
-            {
-                return;
-            }
-
+            wasRunning = _running;
             thread = _pumpThread;
             startedSignal = _pumpStarted;
             threadId = Volatile.Read(ref _pumpThreadId);
             _pumpThread = null;
             _pumpStarted = null;
             _running = false;
+        }
+
+        CancelPendingRetry();
+
+        if (!wasRunning)
+        {
+            return;
         }
 
         if (threadId != 0)
@@ -131,9 +183,62 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
             return;
         }
 
+        CancelPendingRetry();
         Stop();
         GC.KeepAlive(_winEventDelegate);
         GC.KeepAlive(_enumChildDelegate);
+    }
+
+    public static bool IsBareAppTitle(string? rawTitle, string? processName)
+    {
+        string normalizedTitle = WindowTitleFormatter.NormalizeWhitespace(rawTitle);
+        if (string.IsNullOrEmpty(normalizedTitle))
+        {
+            return true;
+        }
+
+        if (BareBrowserTitles.Contains(normalizedTitle))
+        {
+            return true;
+        }
+
+        string normalizedProcess = WindowTitleFormatter.NormalizeWhitespace(processName);
+        if (normalizedProcess.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            normalizedProcess = normalizedProcess[..^4];
+        }
+
+        if (string.IsNullOrEmpty(normalizedProcess))
+        {
+            return false;
+        }
+
+        if (string.Equals(normalizedTitle, normalizedProcess, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string resolvedAppName = AppTitleNormalizer.Default.ResolveAppName(
+            new ActiveWindowInfo(0, string.Empty, normalizedProcess, string.Empty, string.Empty, false));
+        return !string.IsNullOrEmpty(resolvedAppName) &&
+               string.Equals(normalizedTitle, resolvedAppName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsValidActiveWindow(nint hwnd) =>
+        hwnd != 0 &&
+        NativeMethods.IsWindow(hwnd) &&
+        NativeMethods.IsWindowVisible(hwnd) &&
+        !NativeMethods.IsIconic(hwnd);
+
+    private static nint ResolveRootWindow(nint hwnd)
+    {
+        if (hwnd == 0)
+        {
+            return 0;
+        }
+
+        nint root = NativeMethods.GetAncestor(hwnd, NativeMethods.GA_ROOT);
+        return root != 0 ? root : hwnd;
     }
 
     private static void PostQuitMessage(uint threadId)
@@ -153,6 +258,10 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
     {
         nint foregroundHook = 0;
         nint nameChangeHook = 0;
+        nint destroyHook = 0;
+        nint showHook = 0;
+        nint hideHook = 0;
+        nint minimizeHook = 0;
 
         try
         {
@@ -176,6 +285,42 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
             nameChangeHook = NativeMethods.SetWinEventHook(
                 NativeMethods.EVENT_OBJECT_NAMECHANGE,
                 NativeMethods.EVENT_OBJECT_NAMECHANGE,
+                0,
+                _winEventDelegatePtr,
+                0,
+                0,
+                hookFlags);
+
+            destroyHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_OBJECT_DESTROY,
+                NativeMethods.EVENT_OBJECT_DESTROY,
+                0,
+                _winEventDelegatePtr,
+                0,
+                0,
+                hookFlags);
+
+            showHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_OBJECT_SHOW,
+                NativeMethods.EVENT_OBJECT_SHOW,
+                0,
+                _winEventDelegatePtr,
+                0,
+                0,
+                hookFlags);
+
+            hideHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_OBJECT_HIDE,
+                NativeMethods.EVENT_OBJECT_HIDE,
+                0,
+                _winEventDelegatePtr,
+                0,
+                0,
+                hookFlags);
+
+            minimizeHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_SYSTEM_MINIMIZESTART,
+                NativeMethods.EVENT_SYSTEM_MINIMIZESTART,
                 0,
                 _winEventDelegatePtr,
                 0,
@@ -213,6 +358,26 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
                 _ = NativeMethods.UnhookWinEvent(nameChangeHook);
             }
 
+            if (destroyHook != 0)
+            {
+                _ = NativeMethods.UnhookWinEvent(destroyHook);
+            }
+
+            if (showHook != 0)
+            {
+                _ = NativeMethods.UnhookWinEvent(showHook);
+            }
+
+            if (hideHook != 0)
+            {
+                _ = NativeMethods.UnhookWinEvent(hideHook);
+            }
+
+            if (minimizeHook != 0)
+            {
+                _ = NativeMethods.UnhookWinEvent(minimizeHook);
+            }
+
             Volatile.Write(ref _pumpThreadId, 0);
             startedSignal.Set();
         }
@@ -234,24 +399,68 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
                 return;
             }
 
-            if (eventType == NativeMethods.EVENT_OBJECT_NAMECHANGE)
+            switch (eventType)
             {
-                if (idObject != NativeMethods.OBJID_WINDOW || idChild != NativeMethods.CHILDID_SELF || hwnd == 0)
-                {
-                    return;
-                }
+                case NativeMethods.EVENT_OBJECT_NAMECHANGE:
+                    {
+                        if (hwnd == 0)
+                        {
+                            return;
+                        }
 
-                if (hwnd != NativeMethods.GetForegroundWindow())
-                {
-                    return;
-                }
+                        nint rootHwnd = ResolveRootWindow(hwnd);
+                        nint rootFg = ResolveRootWindow(NativeMethods.GetForegroundWindow());
+                        if (rootHwnd == 0 || rootHwnd != rootFg)
+                        {
+                            return;
+                        }
 
-                RefreshCurrentWindow(hwnd);
-            }
-            else if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND)
-            {
-                nint targetHwnd = hwnd != 0 ? hwnd : NativeMethods.GetForegroundWindow();
-                RefreshCurrentWindow(targetHwnd);
+                        if (idObject != NativeMethods.OBJID_WINDOW &&
+                            idObject != NativeMethods.OBJID_CLIENT &&
+                            hwnd != rootFg)
+                        {
+                            return;
+                        }
+
+                        RefreshCurrentWindow(rootFg);
+                        break;
+                    }
+
+                case NativeMethods.EVENT_SYSTEM_FOREGROUND:
+                    {
+                        nint targetHwnd = ResolveRootWindow(hwnd != 0 ? hwnd : NativeMethods.GetForegroundWindow());
+                        if (IsValidActiveWindow(targetHwnd))
+                        {
+                            CancelPendingRetry();
+                        }
+
+                        RefreshCurrentWindow(targetHwnd);
+                        break;
+                    }
+
+                case NativeMethods.EVENT_OBJECT_SHOW:
+                    {
+                        if (hwnd == 0 || idObject != NativeMethods.OBJID_WINDOW || idChild != NativeMethods.CHILDID_SELF)
+                        {
+                            return;
+                        }
+
+                        nint rootHwnd = ResolveRootWindow(hwnd);
+                        nint rootFg = ResolveRootWindow(NativeMethods.GetForegroundWindow());
+                        if (rootHwnd != 0 && rootHwnd == rootFg && IsValidActiveWindow(rootFg))
+                        {
+                            CancelPendingRetry();
+                            RefreshCurrentWindow(rootFg);
+                        }
+
+                        break;
+                    }
+
+                case NativeMethods.EVENT_OBJECT_DESTROY:
+                case NativeMethods.EVENT_OBJECT_HIDE:
+                case NativeMethods.EVENT_SYSTEM_MINIMIZESTART:
+                    HandleWindowDismissed(eventType, hwnd, idObject, idChild);
+                    break;
             }
         }
         catch
@@ -260,14 +469,374 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
         }
     }
 
-    private void RefreshCurrentWindow(nint hintHwnd = 0)
+    private void HandleWindowDismissed(uint eventType, nint hwnd, int idObject, int idChild)
     {
-        nint hwnd = hintHwnd != 0 ? hintHwnd : NativeMethods.GetForegroundWindow();
-        ActiveWindowInfo next = ReadWindowInfo(hwnd);
+        if (hwnd == 0 || idObject != NativeMethods.OBJID_WINDOW || idChild != NativeMethods.CHILDID_SELF)
+        {
+            return;
+        }
+
+        nint rootHwnd = ResolveRootWindow(hwnd);
+        if (hwnd != rootHwnd || rootHwnd != CurrentWindow.WindowHandle)
+        {
+            return;
+        }
+
+        nint fg = ResolveRootWindow(NativeMethods.GetForegroundWindow());
+        bool fgValid = IsValidActiveWindow(fg);
+
+        if (eventType == NativeMethods.EVENT_OBJECT_HIDE)
+        {
+            if (fgValid)
+            {
+                CancelPendingRetry();
+                RefreshCurrentWindow(fg);
+                return;
+            }
+        }
+        else if (fgValid && fg != rootHwnd)
+        {
+            CancelPendingRetry();
+            RefreshCurrentWindow(fg);
+            return;
+        }
+
+        ClearCurrentWindow();
+        ScheduleForegroundRecheck();
+    }
+
+    private void ScheduleForegroundRecheck() =>
+        StartRetryTask(async token =>
+        {
+            int[] delaysMs =
+            [
+                ForegroundRecheckDelayMs,
+                ForegroundRecheckSecondDelayMs - ForegroundRecheckDelayMs,
+                ForegroundRecheckThirdDelayMs - ForegroundRecheckSecondDelayMs,
+            ];
+
+            foreach (int delayMs in delaysMs)
+            {
+                await Task.Delay(delayMs, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    Volatile.Read(ref _stopRequested))
+                {
+                    return;
+                }
+
+                nint fg = ResolveRootWindow(NativeMethods.GetForegroundWindow());
+                if (IsValidActiveWindow(fg))
+                {
+                    RefreshCurrentWindow(fg);
+                    return;
+                }
+            }
+        });
+
+    private void ScheduleUwpResolveRetry(nint hwnd) =>
+        StartRetryTask(async token =>
+        {
+            int[] delaysMs =
+            [
+                UwpResolveFirstRetryDelayMs,
+                UwpResolveSecondRetryDelayMs - UwpResolveFirstRetryDelayMs,
+            ];
+
+            foreach (int delayMs in delaysMs)
+            {
+                await Task.Delay(delayMs, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    Volatile.Read(ref _stopRequested))
+                {
+                    return;
+                }
+
+                if (ResolveRootWindow(NativeMethods.GetForegroundWindow()) != hwnd ||
+                    !IsValidActiveWindow(hwnd))
+                {
+                    return;
+                }
+
+                bool stillUnresolved = RefreshCurrentWindowCore(hwnd, allowUwpRetry: false);
+                if (!stillUnresolved)
+                {
+                    return;
+                }
+            }
+        }, uwpRetryHwnd: hwnd);
+
+    private void ScheduleBareTitleRetry(nint hwnd) =>
+        StartRetryTask(async token =>
+        {
+            int[] delaysMs =
+            [
+                BareTitleFirstRetryDelayMs,
+                BareTitleSecondRetryDelayMs - BareTitleFirstRetryDelayMs,
+            ];
+
+            for (int i = 0; i < delaysMs.Length; i++)
+            {
+                await Task.Delay(delaysMs[i], token).ConfigureAwait(false);
+                if (token.IsCancellationRequested ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    Volatile.Read(ref _stopRequested))
+                {
+                    return;
+                }
+
+                if (ResolveRootWindow(NativeMethods.GetForegroundWindow()) != hwnd ||
+                    !IsValidActiveWindow(hwnd))
+                {
+                    return;
+                }
+
+                bool isFinalAttempt = i == delaysMs.Length - 1;
+                _ = RefreshCurrentWindowCore(
+                    hwnd,
+                    allowUwpRetry: false,
+                    allowBareTitleHold: !isFinalAttempt,
+                    out bool heldBareTitle);
+                if (!heldBareTitle)
+                {
+                    return;
+                }
+            }
+        }, bareTitleRetryHwnd: hwnd);
+
+    private void ScheduleRetry(TimeSpan delay, Action<CancellationToken> action) =>
+        StartRetryTask(async token =>
+        {
+            await Task.Delay(delay, token).ConfigureAwait(false);
+            if (token.IsCancellationRequested ||
+                Volatile.Read(ref _disposed) != 0 ||
+                Volatile.Read(ref _stopRequested))
+            {
+                return;
+            }
+
+            action(token);
+        });
+
+    private void StartRetryTask(
+        Func<CancellationToken, Task> runner,
+        nint uwpRetryHwnd = 0,
+        nint bareTitleRetryHwnd = 0)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _stopRequested))
+        {
+            return;
+        }
+
+        var newCts = new CancellationTokenSource();
+        CancellationToken token;
+        CancellationTokenSource? previousCts;
+
+        lock (_retryLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _stopRequested))
+            {
+                newCts.Dispose();
+                return;
+            }
+
+            if (uwpRetryHwnd != 0 && _pendingUwpRetryHwnd == uwpRetryHwnd && _retryCts is not null)
+            {
+                newCts.Dispose();
+                return;
+            }
+
+            if (bareTitleRetryHwnd != 0 && _pendingBareTitleRetryHwnd == bareTitleRetryHwnd && _retryCts is not null)
+            {
+                newCts.Dispose();
+                return;
+            }
+
+            previousCts = _retryCts;
+            _retryCts = newCts;
+            _pendingUwpRetryHwnd = uwpRetryHwnd;
+            _pendingBareTitleRetryHwnd = bareTitleRetryHwnd;
+            token = newCts.Token;
+        }
+
+        CancelAndDispose(previousCts);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await runner(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                bool shouldDispose = false;
+                lock (_retryLock)
+                {
+                    if (ReferenceEquals(_retryCts, newCts))
+                    {
+                        _retryCts = null;
+                        _pendingUwpRetryHwnd = 0;
+                        _pendingBareTitleRetryHwnd = 0;
+                        shouldDispose = true;
+                    }
+                }
+
+                if (shouldDispose)
+                {
+                    newCts.Dispose();
+                }
+            }
+        }, CancellationToken.None);
+    }
+
+    private void CancelPendingRetry()
+    {
+        CancellationTokenSource? cts;
+        lock (_retryLock)
+        {
+            cts = _retryCts;
+            _retryCts = null;
+            _pendingUwpRetryHwnd = 0;
+            _pendingBareTitleRetryHwnd = 0;
+        }
+
+        CancelAndDispose(cts);
+    }
+
+    private void CancelPendingBareTitleRetry(nint hwnd)
+    {
+        if (hwnd == 0)
+        {
+            return;
+        }
+
+        CancellationTokenSource? cts = null;
+        lock (_retryLock)
+        {
+            if (_pendingBareTitleRetryHwnd == hwnd)
+            {
+                cts = _retryCts;
+                _retryCts = null;
+                _pendingUwpRetryHwnd = 0;
+                _pendingBareTitleRetryHwnd = 0;
+            }
+        }
+
+        CancelAndDispose(cts);
+    }
+
+    private static void CancelAndDispose(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+    }
+
+    private void ClearCurrentWindow()
+    {
+        bool changed;
+        lock (_stateLock)
+        {
+            if (Equals(_currentWindow, ActiveWindowInfo.Empty))
+            {
+                changed = false;
+            }
+            else
+            {
+                _currentWindow = ActiveWindowInfo.Empty;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            ActiveWindowChanged?.Invoke(this, ActiveWindowInfo.Empty);
+        }
+    }
+
+    private void RefreshCurrentWindow(nint hintHwnd = 0) =>
+        _ = RefreshCurrentWindowCore(hintHwnd, allowUwpRetry: true);
+
+    private bool RefreshCurrentWindowCore(
+        nint hintHwnd,
+        bool allowUwpRetry,
+        bool allowBareTitleHold = true) =>
+        RefreshCurrentWindowCore(hintHwnd, allowUwpRetry, allowBareTitleHold, out _);
+
+    private bool RefreshCurrentWindowCore(
+        nint hintHwnd,
+        bool allowUwpRetry,
+        bool allowBareTitleHold,
+        out bool heldBareTitle)
+    {
+        heldBareTitle = false;
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _stopRequested))
+        {
+            return false;
+        }
+
+        nint hwnd = ResolveRootWindow(hintHwnd != 0 ? hintHwnd : NativeMethods.GetForegroundWindow());
+        if (!IsValidActiveWindow(hwnd))
+        {
+            ClearCurrentWindow();
+            if (allowUwpRetry)
+            {
+                ScheduleForegroundRecheck();
+            }
+
+            return false;
+        }
+
+        ActiveWindowInfo next = ReadWindowInfo(hwnd, out bool isUnresolvedUwpHost);
 
         if (!next.IsDesktopOrShell && _shouldIgnoreProcess?.Invoke(next.ProcessName) == true)
         {
-            return;
+            return false;
+        }
+
+        ActiveWindowInfo previous;
+        lock (_stateLock)
+        {
+            previous = _currentWindow;
+        }
+
+        bool nextIsBareTitle = IsBareAppTitle(next.RawTitle, next.ProcessName);
+        if (allowBareTitleHold &&
+            !next.IsDesktopOrShell &&
+            previous.WindowHandle == next.WindowHandle &&
+            next.WindowHandle != 0 &&
+            !IsBareAppTitle(previous.RawTitle, previous.ProcessName) &&
+            nextIsBareTitle &&
+            IsValidActiveWindow(next.WindowHandle))
+        {
+            heldBareTitle = true;
+            ScheduleBareTitleRetry(next.WindowHandle);
+            return isUnresolvedUwpHost;
+        }
+
+        if (allowBareTitleHold && !nextIsBareTitle)
+        {
+            CancelPendingBareTitleRetry(next.WindowHandle);
         }
 
         bool changed;
@@ -288,11 +857,20 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
         {
             ActiveWindowChanged?.Invoke(this, next);
         }
+
+        if (isUnresolvedUwpHost && allowUwpRetry)
+        {
+            ScheduleUwpResolveRetry(hwnd);
+        }
+
+        return isUnresolvedUwpHost;
     }
 
-    private ActiveWindowInfo ReadWindowInfo(nint hwnd)
+    private ActiveWindowInfo ReadWindowInfo(nint hwnd, out bool isUnresolvedUwpHost)
     {
-        if (hwnd == 0)
+        isUnresolvedUwpHost = false;
+
+        if (!IsValidActiveWindow(hwnd))
         {
             return ActiveWindowInfo.Empty;
         }
@@ -301,32 +879,41 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
         string rawTitle = ReadWindowTitle(hwnd);
 
         _ = NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+        uint effectivePid = pid;
         string exePath = ReadProcessImagePath(pid);
         string processName = GetProcessNameFromPath(exePath);
 
         if (pid != 0 && string.Equals(processName, ApplicationFrameHostProcessName, StringComparison.OrdinalIgnoreCase))
         {
             uint resolvedPid = ResolveUwpChildProcessId(hwnd, pid);
-            if (resolvedPid != 0)
+            string resolvedExePath = resolvedPid != 0 ? ReadProcessImagePath(resolvedPid) : string.Empty;
+            if (resolvedPid != 0 && !string.IsNullOrEmpty(resolvedExePath))
             {
-                string resolvedExePath = ReadProcessImagePath(resolvedPid);
-                if (!string.IsNullOrEmpty(resolvedExePath))
-                {
-                    exePath = resolvedExePath;
-                    processName = GetProcessNameFromPath(resolvedExePath);
-                }
+                effectivePid = resolvedPid;
+                exePath = resolvedExePath;
+                processName = GetProcessNameFromPath(resolvedExePath);
+            }
+            else
+            {
+                processName = string.Empty;
+                exePath = string.Empty;
+                isUnresolvedUwpHost = true;
             }
         }
 
-        bool isDesktopOrShell =
-            WindowTitleFormatter.IsShellOrDesktopClass(className) ||
-            (string.Equals(className, CoreWindowClassName, StringComparison.OrdinalIgnoreCase) &&
-             (string.IsNullOrWhiteSpace(rawTitle) || WindowTitleFormatter.IsShellProcessName(processName))) ||
-            WindowTitleFormatter.IsShellProcessName(processName) ||
-            (string.Equals(processName, ExplorerProcessName, StringComparison.OrdinalIgnoreCase) &&
-             string.IsNullOrWhiteSpace(rawTitle));
+        string aumid = isUnresolvedUwpHost ? string.Empty : ReadApplicationUserModelId(effectivePid);
 
-        return new ActiveWindowInfo(hwnd, rawTitle, processName, exePath, className, isDesktopOrShell);
+        bool isBrowser = !string.IsNullOrEmpty(processName) && BrowserProcessNames.Contains(processName);
+        bool isDesktopOrShell =
+            !isBrowser &&
+            (WindowTitleFormatter.IsShellOrDesktopClass(className) ||
+             (string.Equals(className, CoreWindowClassName, StringComparison.OrdinalIgnoreCase) &&
+              (string.IsNullOrWhiteSpace(rawTitle) || WindowTitleFormatter.IsShellProcessName(processName))) ||
+             WindowTitleFormatter.IsShellProcessName(processName) ||
+             (string.Equals(processName, ExplorerProcessName, StringComparison.OrdinalIgnoreCase) &&
+              string.IsNullOrWhiteSpace(rawTitle)));
+
+        return new ActiveWindowInfo(hwnd, rawTitle, processName, exePath, className, isDesktopOrShell, aumid);
     }
 
     private uint ResolveUwpChildProcessId(nint hostHwnd, uint hostProcessId)
@@ -480,6 +1067,76 @@ public sealed class ActiveWindowTracker : IActiveWindowTracker
             }
 
             return string.Empty;
+        }
+        finally
+        {
+            _ = NativeMethods.CloseHandle(processHandle);
+        }
+    }
+
+    private static string ReadApplicationUserModelId(uint processId)
+    {
+        if (processId == 0)
+        {
+            return string.Empty;
+        }
+
+        nint processHandle = NativeMethods.OpenProcess(
+            NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            processId);
+        if (processHandle == 0)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            const int initialBufferLength = 130;
+            Span<ushort> initialBuffer = stackalloc ushort[initialBufferLength];
+            uint length = initialBufferLength;
+            int result = NativeMethods.GetApplicationUserModelId(
+                processHandle,
+                ref length,
+                ref MemoryMarshal.GetReference(initialBuffer));
+
+            if (result == NativeMethods.ERROR_SUCCESS)
+            {
+                if (length <= 1)
+                {
+                    return string.Empty;
+                }
+
+                int charCount = (int)Math.Min(length - 1, initialBuffer.Length);
+                return new string(MemoryMarshal.Cast<ushort, char>(initialBuffer[..charCount]));
+            }
+
+            if (result != NativeMethods.ERROR_INSUFFICIENT_BUFFER || length <= 1)
+            {
+                return string.Empty;
+            }
+
+            ushort[] rented = ArrayPool<ushort>.Shared.Rent((int)length);
+            try
+            {
+                uint retryLength = (uint)rented.Length;
+                int retryResult = NativeMethods.GetApplicationUserModelId(
+                    processHandle,
+                    ref retryLength,
+                    ref MemoryMarshal.GetReference(rented.AsSpan()));
+
+                if (retryResult == NativeMethods.ERROR_SUCCESS && retryLength > 1)
+                {
+                    int charCount = (int)Math.Min(retryLength - 1, rented.Length);
+                    return new string(MemoryMarshal.Cast<ushort, char>(rented.AsSpan(0, charCount)));
+                }
+
+                return string.Empty;
+            }
+            finally
+            {
+                ArrayPool<ushort>.Shared.Return(rented);
+            }
         }
         finally
         {
