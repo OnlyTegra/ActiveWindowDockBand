@@ -10,7 +10,7 @@
   <Identity
     Name="63225NoTLAMUCCI.ActiveWindowDockband"
     Publisher="CN=D1537E54-0AEC-48E0-8B61-1BFA8E773029"
-    Version="1.0.1.0" />
+    Version="1.0.2.0" />
 
   <Properties>
     <DisplayName>Active Window Dock Band</DisplayName>
